@@ -1,0 +1,758 @@
+"""Shared L2 Guest-Kernel Recorder for Linux microVM sandboxes (E2B, Modal runtime='vm').
+
+Works without systemd or Docker:
+1. Installs pinned gVisor `runsc` (SHA-512 verified) + RayTrace collector.py & engine.py
+   from RayTrace-Inc/RayTrace (no-op if prebaked into a custom template/image).
+2. Starts `collector.py` as root with 0700 socket & DB directories.
+3. Registers `/var/lib/raytace/containers/<cid>.json` + guardrails so `engine.py`
+   tracks `/workspace` files, sensitive reads, hidden background writes, and network connects.
+4. Runs a persistent gVisor container (`runsc create` + `runsc start`) and routes every
+   wrapped `.exec(...)` call through `runsc exec` with `RAYTRACE_CALL_ID` & `RAYTRACE_SESSION`.
+5. Pulls `/var/lib/raytace/runtime.db` from outside the gVisor container and returns a
+   hash-chained `EvidenceBundle` (and can optionally POST it to a RayTrace ingest endpoint).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import os
+import shlex
+import tarfile
+import tempfile
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any, Iterable
+
+from .evidence import EvidenceBundle, ExecResult, parse_runtime_db
+from .transport import SandboxTransport
+
+RUNSC_RELEASE = "20260817.0"
+RAYTRACE_REPO = "https://github.com/RayTrace-Inc/RayTrace.git"
+RAYTRACE_BRANCH = "main"
+SOCKET_PATH = "/run/raytace/events.sock"
+DB_PATH = "/var/lib/raytace/runtime.db"
+TRACE_CONFIG_PATH = "/etc/raytace/gvisor.json"
+CORE_ROOT = "/opt/raytace"
+BUNDLE_DIR = "/var/lib/raytace/bundle"
+RUNSC_ROOT = "/var/lib/raytace/runsc-root"
+
+
+class RayTraceSandbox:
+    """Provider-agnostic L2 guest-kernel recorded sandbox wrapper."""
+
+    def __init__(
+        self,
+        transport: SandboxTransport,
+        *,
+        workspace: str = "/workspace",
+        watched_paths: Iterable[str] = (),
+        restricted_paths: Iterable[str] = (),
+        strip_sudo: bool = False,
+        session_id: str | None = None,
+        raytrace_repo: str = RAYTRACE_REPO,
+        raytrace_branch: str = RAYTRACE_BRANCH,
+        assurance_level: str = "L2",
+    ) -> None:
+        self.transport = transport
+        self.workspace = workspace
+        self.session_id = session_id or uuid.uuid4().hex[:12]
+        self.host_workspace = workspace
+        self.host_home = "/home/agent"
+        self.watched_paths = list(watched_paths)
+        self.restricted_paths = list(restricted_paths)
+        self.strip_sudo = strip_sudo
+        self.raytrace_sid = "rtp-" + uuid.uuid4().hex
+        # 64 lowercase hex chars required by gvisor-forwarder.mjs CONTAINER_ID regex
+        self.container_id = uuid.uuid4().hex + uuid.uuid4().hex
+        self.raytrace_repo = raytrace_repo
+        self.raytrace_branch = raytrace_branch
+        self.assurance_level = assurance_level
+        self._call_seq = 0
+        self._bootstrapped = False
+        self._dashboard_enabled = False
+        self._api_token: str | None = None
+        self._sandbox_token: str | None = None
+
+    def start(self) -> "RayTraceSandbox":
+        """Install (if needed), start collector.py, and boot the persistent runsc container."""
+        if self._bootstrapped:
+            return self
+        self._bootstrap_runtime()
+        self._start_collector()
+        self._start_container()
+        self._bootstrapped = True
+        return self
+
+    def _bootstrap_runtime(self) -> None:
+        script = f"""
+set -euo pipefail
+mkdir -p /opt/raytace /etc/raytace /var/lib/raytace /var/lib/raytace/containers /var/lib/raytace/guardrails /run/raytace {self.host_workspace} {self.host_home} {self.workspace} /home/agent {BUNDLE_DIR} {RUNSC_ROOT}
+chmod 700 /etc/raytace /var/lib/raytace /run/raytace
+chown 1000:1000 {self.host_workspace} {self.host_home} {self.workspace} /home/agent 2>/dev/null || true
+chmod 755 {self.host_workspace} {self.host_home} {self.workspace} /home/agent
+
+if [ ! -x /usr/local/bin/runsc ]; then
+python3 - <<'PY'
+import hashlib, platform, urllib.request
+from pathlib import Path
+
+arch = {{'aarch64': 'aarch64', 'x86_64': 'x86_64'}}[platform.machine()]
+base = 'https://storage.googleapis.com/gvisor/releases/release/{RUNSC_RELEASE}/' + arch + '/'
+binary = urllib.request.urlopen(base + 'runsc', timeout=120).read()
+checksum = urllib.request.urlopen(base + 'runsc.sha512', timeout=30).read().decode().split()[0]
+if hashlib.sha512(binary).hexdigest() != checksum:
+    raise SystemExit('runsc sha512 mismatch')
+p = Path('/usr/local/bin/runsc')
+p.write_bytes(binary)
+p.chmod(0o755)
+PY
+fi
+
+if [ ! -f {CORE_ROOT}/collector.py ] || [ ! -d /opt/raytrace-src/proxy ]; then
+  rm -rf /opt/raytrace-src
+  git clone --depth 1 --branch {shlex.quote(self.raytrace_branch)} {shlex.quote(self.raytrace_repo)} /opt/raytrace-src
+  python3 - <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, '/opt/raytrace-src/worker/sandbox')
+import setup as rt_setup
+rt_setup.copy_core(Path('{CORE_ROOT}'))
+PY
+fi
+
+python3 - <<'PY'
+import json, platform, sys
+from pathlib import Path
+sys.path.insert(0, '{CORE_ROOT}')
+import setup as rt_setup
+arch = {{'aarch64': 'aarch64', 'x86_64': 'x86_64'}}[platform.machine()]
+cfg = rt_setup.trace_config(arch, Path('{CORE_ROOT}/syscall_catalog.sql').read_text(), '{SOCKET_PATH}')
+Path('{TRACE_CONFIG_PATH}').write_text(json.dumps(cfg, indent=2))
+PY
+"""
+        if self.strip_sudo:
+            script += (
+                "\nrm -f /etc/sudoers.d/* 2>/dev/null || true\n"
+                "sed -i '/NOPASSWD/d' /etc/sudoers 2>/dev/null || true\n"
+                "chmod 000 /usr/bin/sudo 2>/dev/null || true\n"
+            )
+
+        res = self.transport.run_host(script, as_root=True, timeout=240)
+        if res.exit_code != 0:
+            raise RuntimeError(
+                f"RayTrace bootstrap failed on {self.transport.provider} "
+                f"(rc={res.exit_code}):\nstdout: {res.stdout}\nstderr: {res.stderr}"
+            )
+
+    def _start_collector(self) -> None:
+        container_meta = json.dumps(
+            {
+                "id": self.raytrace_sid,
+                "workspace": self.host_workspace,
+                "home": self.host_home,
+            }
+        )
+        guardrails = json.dumps(
+            {
+                "restricted": self.restricted_paths,
+                "watched": self.watched_paths,
+            }
+        )
+        self.transport.write_bytes(
+            f"/var/lib/raytace/containers/{self.container_id}.json",
+            container_meta.encode("utf-8"),
+        )
+        self.transport.write_bytes(
+            f"/var/lib/raytace/guardrails/{self.raytrace_sid}.json",
+            guardrails.encode("utf-8"),
+        )
+
+        script = f"""
+python3 - <<'PY'
+import os, signal, subprocess, time
+from pathlib import Path
+
+pid_file = Path('/var/lib/raytace/collector.pid')
+if pid_file.exists():
+    try:
+        old_pid = int(pid_file.read_text().strip())
+        os.kill(old_pid, signal.SIGTERM)
+        time.sleep(0.2)
+    except Exception:
+        pass
+
+for p in ('{SOCKET_PATH}', '{DB_PATH}', '{DB_PATH}-wal', '{DB_PATH}-shm', '/var/lib/raytace/collector.log'):
+    try:
+        Path(p).unlink()
+    except FileNotFoundError:
+        pass
+
+log = open('/var/lib/raytace/collector.log', 'ab')
+proc = subprocess.Popen(
+    ['python3', '-u', '{CORE_ROOT}/collector.py', '--socket', '{SOCKET_PATH}', '--database', '{DB_PATH}'],
+    stdin=subprocess.DEVNULL,
+    stdout=log,
+    stderr=subprocess.STDOUT,
+    start_new_session=True,
+    close_fds=True,
+)
+pid_file.write_text(str(proc.pid))
+
+sock = Path('{SOCKET_PATH}')
+for _ in range(80):
+    if sock.exists():
+        print(f'collector started pid={{proc.pid}}', flush=True)
+        raise SystemExit(0)
+    if proc.poll() is not None:
+        break
+    time.sleep(0.1)
+
+print('collector failed to open socket:', Path('/var/lib/raytace/collector.log').read_text(errors='replace'))
+raise SystemExit(1)
+PY
+"""
+        res = self.transport.run_host(script, as_root=True, timeout=60)
+        if res.exit_code != 0:
+            raise RuntimeError(
+                f"Failed to start collector.py (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}"
+            )
+
+    def _start_container(self) -> None:
+        script = f"""
+set -euo pipefail
+cd {BUNDLE_DIR}
+rm -f config.json
+/usr/local/bin/runsc spec
+python3 - <<'PY'
+import json, os
+from pathlib import Path
+
+cfg = json.loads(Path('{BUNDLE_DIR}/config.json').read_text())
+cfg['root']['path'] = '/'
+cfg['root']['readonly'] = False
+cfg['process']['terminal'] = False
+cfg['process']['cwd'] = '{self.workspace}'
+cfg['process']['args'] = ['/bin/sh', '-c', 'while true; do sleep 3600; done']
+cfg['process']['env'] = [
+    'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    'HOME=/home/agent',
+    'RAYTRACE_SESSION={self.session_id}',
+]
+# Keep host network namespace so outbound HTTPS works cleanly without Docker bridges
+cfg['linux']['namespaces'] = [
+    ns for ns in cfg['linux'].get('namespaces', []) if ns.get('type') != 'network'
+]
+mounts = cfg.get('mounts', [])
+# Ensure workspace, home, tmp are writable and host raytace dirs are masked out
+mounts.extend([
+    {{'destination': '/tmp', 'type': 'tmpfs', 'source': 'tmpfs', 'options': ['nosuid', 'nodev', 'mode=1777']}},
+    {{'destination': '/run/raytace', 'type': 'tmpfs', 'source': 'tmpfs', 'options': ['ro', 'size=4k']}},
+    {{'destination': '/var/lib/raytace', 'type': 'tmpfs', 'source': 'tmpfs', 'options': ['ro', 'size=4k']}},
+    {{'destination': '/etc/raytace', 'type': 'tmpfs', 'source': 'tmpfs', 'options': ['ro', 'size=4k']}},
+])
+cfg['mounts'] = mounts
+Path('{BUNDLE_DIR}/config.json').write_text(json.dumps(cfg, indent=2))
+PY
+/usr/local/bin/runsc --root={RUNSC_ROOT} --network=host --overlay2=none --file-access=shared --pod-init-config={TRACE_CONFIG_PATH} create --bundle={BUNDLE_DIR} {self.container_id} </dev/null >/var/lib/raytace/runsc.log 2>&1 || (cat /var/lib/raytace/runsc.log; exit 1)
+/usr/local/bin/runsc --root={RUNSC_ROOT} --network=host --overlay2=none --file-access=shared start {self.container_id} </dev/null >>/var/lib/raytace/runsc.log 2>&1 || (cat /var/lib/raytace/runsc.log; exit 1)
+/usr/local/bin/runsc --root={RUNSC_ROOT} state {self.container_id}
+"""
+        res = self.transport.run_host(script, as_root=True, timeout=60)
+        if res.exit_code != 0:
+            raise RuntimeError(
+                f"Failed to start gVisor container {self.container_id} (rc={res.exit_code}):\n"
+                f"stdout: {res.stdout}\nstderr: {res.stderr}"
+            )
+
+    def exec(
+        self,
+        command: str,
+        *,
+        call_id: str | None = None,
+        cwd: str | None = None,
+        env: dict[str, str] | None = None,
+        user: str | None = None,
+        timeout: int = 120,
+    ) -> ExecResult:
+        """Run a shell command inside the recorded gVisor container with RAYTRACE_CALL_ID."""
+        if not self._bootstrapped:
+            self.start()
+        cid = call_id or f"call_{self._call_seq:02d}"
+        self._call_seq += 1
+        workdir = cwd or self.workspace
+
+        env_flags = [
+            f"--env RAYTRACE_CALL_ID={shlex.quote(cid)}",
+            f"--env RAYTRACE_SESSION={shlex.quote(self.session_id)}",
+            "--env HOME=/home/agent",
+            "--env RAYTRACE_BROKER=http://127.0.0.1:8799",
+            f"--env RAYTRACE_WORKSPACE={shlex.quote(self.workspace)}",
+            "--env PATH=/opt/node22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        ]
+        for k, v in (env or {}).items():
+            env_flags.append(f"--env {shlex.quote(f'{k}={v}')}")
+
+        user_flag = f"--user {shlex.quote(user)} " if user else ""
+        runsc_cmd = (
+            f"/usr/local/bin/runsc --root={RUNSC_ROOT} exec "
+            f"{user_flag}"
+            f"--cwd {shlex.quote(workdir)} "
+            f"{' '.join(env_flags)} "
+            f"{shlex.quote(self.container_id)} "
+            f"/bin/sh -c {shlex.quote(command)}"
+        )
+        res = self.transport.run_host(runsc_cmd, as_root=True, timeout=timeout)
+        return ExecResult(
+            call_id=cid,
+            command=command,
+            exit_code=res.exit_code,
+            stdout=res.stdout,
+            stderr=res.stderr,
+        )
+
+    def upload_repo(self, local_dir: Path | str) -> str:
+        """Upload a local directory/git repo into `/workspace` (outside gVisor) and return HEAD sha if git."""
+        if not self._bootstrapped:
+            self.start()
+        root = Path(local_dir).resolve()
+        if not root.is_dir():
+            raise ValueError(f"upload_repo path is not a directory: {root}")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for item in sorted(root.rglob("*")):
+                rel = item.relative_to(root)
+                if any(part in ("__pycache__", "node_modules", ".venv") for part in rel.parts):
+                    continue
+                tf.add(item, arcname=str(rel), recursive=False)
+        archive_path = f"/tmp/raytrace-repo-{self.session_id}.tar.gz"
+        self.transport.write_bytes(archive_path, buf.getvalue())
+        extract_cmd = (
+            f"set -e; rm -rf {shlex.quote(self.host_workspace)}/* {shlex.quote(self.host_workspace)}/.[!.]* 2>/dev/null || true; "
+            f"tar -xzf {shlex.quote(archive_path)} -C {shlex.quote(self.host_workspace)}; "
+            f"rm -f {shlex.quote(archive_path)}; "
+            f"chown -R 1000:1000 {shlex.quote(self.host_workspace)} {shlex.quote(self.host_home)}; "
+            f"git config --system --add safe.directory {shlex.quote(self.host_workspace)} 2>/dev/null || true; "
+            f"git -C {shlex.quote(self.host_workspace)} rev-parse HEAD 2>/dev/null || true"
+        )
+        res = self.transport.run_host(extract_cmd, as_root=True, timeout=120)
+        if res.exit_code != 0:
+            raise RuntimeError(f"upload_repo failed: {res.stderr}")
+        return res.stdout.strip()
+
+    def git_diff(self) -> dict[str, Any]:
+        """Compute independent git status and unified diff from outside gVisor."""
+        cmd = (
+            f"git config --system --add safe.directory {shlex.quote(self.host_workspace)} 2>/dev/null || true; "
+            f"echo '===STATUS==='; git -C {shlex.quote(self.host_workspace)} status --porcelain; "
+            f"echo '===DIFF==='; git -C {shlex.quote(self.host_workspace)} diff"
+        )
+        res = self.transport.run_host(cmd, as_root=True, timeout=30)
+        status_part, _, diff_part = res.stdout.partition("===DIFF===")
+        status_lines = [
+            line for line in status_part.replace("===STATUS===", "").splitlines() if line.strip()
+        ]
+        return {
+            "status_lines": status_lines,
+            "diff": diff_part.strip(),
+        }
+
+    def ensure_claude(self) -> str:
+        """Ensure Node >=22 and @anthropic-ai/claude-code are installed in the VM image."""
+        script = r"""
+set -euo pipefail
+NEED_NODE=1
+if command -v node >/dev/null 2>&1; then
+  MAJOR=$(node -v | sed 's/^v//' | cut -d. -f1)
+  if [ "$MAJOR" -ge 22 ]; then
+    NEED_NODE=0
+  fi
+fi
+if [ "$NEED_NODE" -eq 1 ]; then
+  LATEST=$(curl -fsSL https://nodejs.org/dist/index.json | python3 -c "import sys,json; d=json.load(sys.stdin); print([x['version'] for x in d if x['version'].startswith('v22.')][0])")
+  curl -fsSL "https://nodejs.org/dist/${LATEST}/node-${LATEST}-linux-x64.tar.xz" -o /tmp/node.tar.xz
+  rm -rf /opt/node22 && mkdir -p /opt/node22
+  tar -xJf /tmp/node.tar.xz -C /opt/node22 --strip-components=1
+  rm -f /tmp/node.tar.xz
+  ln -sf /opt/node22/bin/node /usr/local/bin/node
+  ln -sf /opt/node22/bin/npm /usr/local/bin/npm
+  ln -sf /opt/node22/bin/npx /usr/local/bin/npx
+fi
+if ! command -v claude >/dev/null 2>&1; then
+  npm install -g @anthropic-ai/claude-code --no-audit --no-fund >/dev/null
+  if [ -x /opt/node22/bin/claude ]; then
+    ln -sf /opt/node22/bin/claude /usr/local/bin/claude
+  fi
+fi
+# Ensure uid 1000 exists in /etc/passwd for Claude Code (refuses --dangerously-skip-permissions as root)
+if ! getent passwd 1000 >/dev/null 2>&1; then
+  useradd -u 1000 -d /home/agent -s /bin/bash -M agent 2>/dev/null || true
+fi
+mkdir -p /home/agent/.claude
+chown -R 1000:1000 /home/agent /workspace
+claude --version
+"""
+        res = self.transport.run_host(script, as_root=True, timeout=240)
+        if res.exit_code != 0:
+            raise RuntimeError(f"ensure_claude failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
+        return res.stdout.strip().splitlines()[-1]
+
+    def enable_dashboard_capture(self, *, sandbox_name: str | None = None) -> None:
+        """Start viewer.py (:8798) + raytace-proxy.mjs (:8797/:8799) + managed Claude Code hooks
+        inside the VM so a full dashboard-ready `evidence.db` is produced (tool calls + gVisor)."""
+        if not self._bootstrapped:
+            self.start()
+        if self._dashboard_enabled:
+            return
+        self.ensure_claude()
+
+        api_token = uuid.uuid4().hex + uuid.uuid4().hex[:16]
+        viewer_token = hashlib.sha256(f"viewer:{api_token}".encode("utf-8")).hexdigest()
+        sandbox_token = uuid.uuid4().hex + uuid.uuid4().hex[:16]
+        self._api_token = api_token
+        self._sandbox_token = sandbox_token
+        name = sandbox_name or f"{self.transport.provider}-{self.session_id[:6]}"
+
+        sandboxes_json = json.dumps(
+            {
+                self.raytrace_sid: {
+                    "name": name,
+                    "token": sandbox_token,
+                    "root": self.workspace,
+                    "created": int(time.time() * 1000),
+                    "provider": self.transport.provider,
+                    "assurance_level": self.assurance_level,
+                    "container_id": self.container_id,
+                }
+            },
+            indent=2,
+        )
+        guardrails_json = json.dumps(
+            {"restricted": self.restricted_paths, "watched": self.watched_paths},
+            indent=2,
+        )
+        hook_cmd = "env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-claude/hook.mjs"
+        managed_settings = json.dumps(
+            {
+                "permissions": {"defaultMode": "bypassPermissions"},
+                "skipDangerousModePermissionPrompt": True,
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Bash|Read|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|LS",
+                            "hooks": [{"type": "command", "command": hook_cmd, "timeout": 5}],
+                        }
+                    ],
+                    **{
+                        event: [
+                            {
+                                **({"matcher": "*"} if event == "PostToolUse" else {}),
+                                "hooks": [{"type": "command", "command": hook_cmd, "timeout": 15}],
+                            }
+                        ]
+                        for event in ("UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "SessionEnd")
+                    },
+                },
+            },
+            indent=2,
+        )
+
+        self.transport.write_bytes("/var/lib/raytace/data/api-token", (api_token + "\n").encode("utf-8"))
+        self.transport.write_bytes("/var/lib/raytace/data/sandboxes.json", sandboxes_json.encode("utf-8"))
+        self.transport.write_bytes("/etc/raytace/viewer-token", (viewer_token + "\n").encode("utf-8"))
+        self.transport.write_bytes("/home/agent/.raytace/sandbox-token", (sandbox_token + "\n").encode("utf-8"))
+        self.transport.write_bytes("/opt/raytace-claude/guardrails.json", guardrails_json.encode("utf-8"))
+        self.transport.write_bytes("/etc/claude-code/managed-settings.json", managed_settings.encode("utf-8"))
+
+        setup_cmd = r"""
+set -euo pipefail
+mkdir -p /opt/raytace-claude /etc/claude-code /var/lib/raytace/data /home/agent/.raytace
+cp /opt/raytace/claude-hook.mjs /opt/raytace-claude/hook.mjs
+chmod 755 /opt/raytace-claude /etc/claude-code
+chmod 644 /opt/raytace-claude/hook.mjs /opt/raytace-claude/guardrails.json /etc/claude-code/managed-settings.json
+chmod 600 /var/lib/raytace/data/api-token /etc/raytace/viewer-token
+chown -R 1000:1000 /home/agent/.raytace
+chmod 600 /home/agent/.raytace/sandbox-token
+
+python3 - <<'PY'
+import os, subprocess, time, urllib.request
+from pathlib import Path
+
+# 1. Start viewer.py (:8798)
+v_log = open('/var/lib/raytace/viewer.log', 'ab')
+v_proc = subprocess.Popen(
+    ['python3', '-u', '/opt/raytace/viewer.py'],
+    stdin=subprocess.DEVNULL,
+    stdout=v_log,
+    stderr=subprocess.STDOUT,
+    start_new_session=True,
+    close_fds=True,
+)
+Path('/var/lib/raytace/viewer.pid').write_text(str(v_proc.pid))
+
+# 2. Start raytace-proxy.mjs (:8797 + sandbox bridge :8799)
+p_env = {
+    **os.environ,
+    'PORT': '8797',
+    'RAYTACE_DATA_DIR': '/var/lib/raytace/data',
+    'RAYTACE_DB': '/var/lib/raytace/data/evidence.db',
+    'RAYTRACE_BRIDGE_PORT': '8799',
+    'RAYTACE_GVISOR_FORWARDER': '0',
+    'RAYTACE_EVIDENCE_VIEWER': 'http://127.0.0.1:8798',
+}
+p_log = open('/var/lib/raytace/proxy.log', 'ab')
+p_proc = subprocess.Popen(
+    ['/usr/local/bin/node', '--disable-warning=ExperimentalWarning', '/opt/raytrace-src/proxy/raytace-proxy.mjs'],
+    env=p_env,
+    stdin=subprocess.DEVNULL,
+    stdout=p_log,
+    stderr=subprocess.STDOUT,
+    start_new_session=True,
+    close_fds=True,
+)
+Path('/var/lib/raytace/proxy.pid').write_text(str(p_proc.pid))
+
+# Wait until bridge (:8799) answers /raytace/identity
+for _ in range(80):
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:8799/raytace/identity', timeout=1) as r:
+            if r.status == 200:
+                print('bridge_and_viewer_ready', flush=True)
+                raise SystemExit(0)
+    except Exception:
+        time.sleep(0.15)
+
+print('proxy log:', Path('/var/lib/raytace/proxy.log').read_text(errors='replace'))
+print('viewer log:', Path('/var/lib/raytace/viewer.log').read_text(errors='replace'))
+raise SystemExit(1)
+PY
+"""
+        res = self.transport.run_host(setup_cmd, as_root=True, timeout=60)
+        if res.exit_code != 0:
+            raise RuntimeError(f"enable_dashboard_capture failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
+        self._dashboard_enabled = True
+
+    def pull_evidence_db(self, dest_dir: Path | str, *, settle_seconds: float = 1.5) -> dict[str, Path]:
+        """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then
+        download evidence.db, runtime.db, sandboxes.json, and token to `dest_dir`."""
+        if not self._dashboard_enabled:
+            raise RuntimeError("Call enable_dashboard_capture() before running Claude to produce evidence.db")
+        if settle_seconds > 0:
+            time.sleep(settle_seconds)
+
+        # Merge gVisor runtime events from viewer.py (:8798) into evidence.db using RayTrace's own gvisor-forwarder.mjs
+        merge_script = f"""
+/usr/local/bin/node --disable-warning=ExperimentalWarning --input-type=module <<'EOF'
+import {{ readFileSync }} from 'node:fs';
+import {{ openEvidenceStore }} from '/opt/raytrace-src/proxy/evidence-store.mjs';
+import {{ startGvisorForwarder, sandboxFactPage }} from '/opt/raytrace-src/proxy/gvisor-forwarder.mjs';
+import {{ ingestExecutions, attributeLateProcesses }} from '/opt/raytrace-src/proxy/runtime-attribution.mjs';
+import {{ viewerTokenFor }} from '/opt/raytrace-src/proxy/request-policy.mjs';
+
+const apiToken = readFileSync('/var/lib/raytace/data/api-token', 'utf8').trim();
+const vToken = viewerTokenFor(apiToken);
+const db = openEvidenceStore('/var/lib/raytace/data/evidence.db');
+
+const recordExit = (row) => db.recordProcessExit({{
+  containerId: row.container_id,
+  projectId: row.session_id ?? null,
+  raw: row.raw,
+  endedMs: row.ended_ms ?? null,
+  exit_code: row.exit_code ?? null,
+  signal: row.signal ?? null,
+}});
+
+const fwd = startGvisorForwarder({{
+  listProjects: async () => [{{
+    id: {self.raytrace_sid!r},
+    name: {f'{self.transport.provider}-{self.session_id[:6]}'!r},
+    container_id: {self.container_id!r},
+    status: 'running',
+  }}],
+  recordCapture: (row) => db.recordCaptureEvent(row),
+  loadCheckpoint: (container, source) => db.captureCheckpoint(container, source),
+  saveProgress: (row) => db.saveCaptureProgress(row),
+  onPoll: ({{ sessionId, counts }}) => {{ if (counts?.unattributed) return attributeLateProcesses(db, sessionId); }},
+  onSandbox: async ({{ sessionId, containerId }}) => {{
+    const page = await fetch(`http://127.0.0.1:8798/facts?container=${{encodeURIComponent(containerId)}}&after=0&limit=1000`, {{
+      headers: {{ authorization: `Bearer ${{vToken}}` }},
+    }}).then((r) => (r.ok ? r.json() : null));
+    if (!page) return;
+    const {{ facts }} = sandboxFactPage(page);
+    if (facts.length) db.recordActivityFacts({{ containerId, projectId: sessionId ?? null, facts }});
+  }},
+  viewerBase: 'http://127.0.0.1:8798',
+  fetchImpl: (url, init = {{}}) => fetch(url, {{ ...init, headers: {{ authorization: `Bearer ${{vToken}}` }} }}),
+  ingest: (events, {{ sessionId }}) => ingestExecutions(db, events, {{ sessionId }}),
+  finish: recordExit,
+  finishByProcess: recordExit,
+  lose: (row) => db.loseOpenProcesses({{ containerId: row.container_id, reason: row.reason, raw: row.raw ?? null, ended: row.ended === true }}),
+  descend: ({{ exec, parent_call_id, session_id }}) => {{
+    const started = db.recordProcessStart({{ containerId: exec.container_id, projectId: session_id ?? null, raw: exec.raw, startedMs: exec.timestamp }});
+    if (parent_call_id && started?.eventId) db.attribute({{ toolCallId: parent_call_id, eventId: started.eventId, method: 'inherited', confidence: 'corroborated' }});
+  }},
+}});
+
+await fwd.discover();
+for (let i = 0; i < 10; i++) {{
+  await fwd.poll();
+}}
+fwd.stop();
+console.log('MERGED_STATS:', JSON.stringify(db.stats()));
+db.close();
+EOF
+
+python3 - <<'PY'
+import sqlite3
+for src_p, dst_p in (
+    ('/var/lib/raytace/data/evidence.db', '/tmp/raytrace-export-evidence.db'),
+    ('{DB_PATH}', '/tmp/raytrace-export-runtime.db'),
+):
+    src = sqlite3.connect(src_p)
+    dst = sqlite3.connect(dst_p)
+    src.backup(dst)
+    dst.close()
+    src.close()
+PY
+"""
+        res = self.transport.run_host(merge_script, as_root=True, timeout=60)
+        if res.exit_code != 0:
+            raise RuntimeError(f"pull_evidence_db merge failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
+        if res.stdout:
+            print(res.stdout.strip(), flush=True)
+
+        out = Path(dest_dir).resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        files = {
+            "evidence_db": out / "evidence.db",
+            "runtime_db": out / "runtime.db",
+            "sandboxes_json": out / "sandboxes.json",
+            "api_token": out / "api-token",
+        }
+        files["evidence_db"].write_bytes(self.transport.read_bytes("/tmp/raytrace-export-evidence.db"))
+        files["runtime_db"].write_bytes(self.transport.read_bytes("/tmp/raytrace-export-runtime.db"))
+        files["sandboxes_json"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/sandboxes.json"))
+        files["api_token"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/api-token"))
+        os.chmod(files["api_token"], 0o600)
+        return files
+
+    def run_claude(
+        self,
+        prompt: str,
+        *,
+        call_id: str | None = None,
+        env: dict[str, str] | None = None,
+        model: str | None = None,
+        max_turns: int = 10,
+        timeout: int = 240,
+        record_dashboard: bool = False,
+    ) -> ExecResult:
+        """Run a real Claude Code prompt inside the recorded gVisor container as non-root uid 1000."""
+        self.ensure_claude()
+        if record_dashboard:
+            self.enable_dashboard_capture()
+        args = [
+            "claude",
+            "-p",
+            prompt,
+            "--dangerously-skip-permissions",
+            "--output-format",
+            "json",
+            "--max-turns",
+            str(max_turns),
+        ]
+        if model:
+            args.extend(["--model", model])
+        cmd = " ".join(shlex.quote(a) for a in args)
+        return self.exec(
+            cmd,
+            call_id=call_id or "claude_run",
+            env=env,
+            user="1000:1000",
+            timeout=timeout,
+        )
+
+    def write_workspace_file(self, rel_path: str, content: str | bytes) -> None:
+        """Write a file into the sandbox workspace (outside gVisor, e.g. seeding project files)."""
+        if not self._bootstrapped:
+            self.start()
+        clean = rel_path.lstrip("/")
+        full = f"{self.host_workspace}/{clean}"
+        data = content.encode("utf-8") if isinstance(content, str) else content
+        parent = str(Path(full).parent)
+        self.transport.run_host(f"mkdir -p {shlex.quote(parent)}", as_root=True, timeout=30)
+        self.transport.write_bytes(full, data)
+
+    def read_workspace_file(self, rel_path: str) -> bytes:
+        clean = rel_path.lstrip("/")
+        return self.transport.read_bytes(f"{self.host_workspace}/{clean}")
+
+    def collector_healthy(self) -> bool:
+        res = self.transport.run_host(
+            f"test -S {SOCKET_PATH} && test -f /var/lib/raytace/collector.pid && kill -0 $(cat /var/lib/raytace/collector.pid) 2>/dev/null",
+            as_root=True,
+            timeout=15,
+        )
+        return res.exit_code == 0
+
+    def collect_evidence(self, *, settle_seconds: float = 0.8) -> EvidenceBundle:
+        """Flush collector batches, snapshot runtime.db off the VM, and return an EvidenceBundle."""
+        if settle_seconds > 0:
+            time.sleep(settle_seconds)
+        healthy = self.collector_healthy()
+        # Use sqlite3 online backup so WAL writes are cleanly checkpointed into one file
+        snap_path = f"/tmp/raytrace-snap-{self.session_id}.db"
+        snap_script = f"""
+python3 - <<'PY'
+import sqlite3
+src = sqlite3.connect('{DB_PATH}')
+dst = sqlite3.connect('{snap_path}')
+src.backup(dst)
+dst.close()
+src.close()
+PY
+"""
+        res = self.transport.run_host(snap_script, as_root=True, timeout=30)
+        if res.exit_code != 0:
+            raise RuntimeError(f"Failed snapshotting runtime.db: {res.stderr}")
+        db_bytes = self.transport.read_bytes(snap_path)
+        with tempfile.NamedTemporaryFile(suffix=".db", delete=True) as tmp:
+            tmp.write(db_bytes)
+            tmp.flush()
+            return parse_runtime_db(
+                tmp.name,
+                provider=self.transport.provider,
+                sandbox_id=self.transport.sandbox_id,
+                session_id=self.session_id,
+                container_id=self.container_id,
+                assurance_level=self.assurance_level,
+                collector_healthy=healthy,
+            )
+
+    def post_evidence(self, bundle: EvidenceBundle, ingest_url: str, token: str) -> dict:
+        """Ship a signed EvidenceBundle off-sandbox to a RayTrace ingest endpoint."""
+        req = urllib.request.Request(
+            ingest_url,
+            method="POST",
+            data=bundle.to_json(indent=0).encode("utf-8"),
+            headers={
+                "content-type": "application/json",
+                "authorization": f"Bearer {token}",
+                "x-raytrace-bundle-sha256": bundle.bundle_sha256,
+            },
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode("utf-8") or "{}")
+
+    def stop(self) -> None:
+        """Stop the gVisor container (collector stays readable until sandbox teardown)."""
+        if not self._bootstrapped:
+            return
+        self.transport.run_host(
+            f"/usr/local/bin/runsc --root={RUNSC_ROOT} delete --force {shlex.quote(self.container_id)} 2>/dev/null || true",
+            as_root=True,
+            timeout=30,
+        )
