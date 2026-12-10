@@ -1,4 +1,7 @@
-# Egress Firewall Policy (`.raytrace/egress.yaml`)
+---
+title: "Egress firewall policy"
+description: "Control where a sandbox can connect with .raytrace/egress.yaml."
+---
 
 Define outbound domain, IPv4/CIDR, and port rules in `.raytrace/egress.yaml` for auditing observed network/DNS destinations.
 

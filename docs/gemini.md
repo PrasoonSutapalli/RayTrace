@@ -1,4 +1,7 @@
-# Gemini CLI Support
+---
+title: "Gemini CLI"
+description: "Run and record Google Gemini CLI in a sandbox."
+---
 
 RayTrace supports **Google Gemini CLI** (`@google/gemini-cli`) in sandboxes and trace recording.
 

@@ -1,4 +1,7 @@
-# File access policy (`.raytrace/files.yaml`)
+---
+title: "File access policy"
+description: "Restrict which files the agent can read or change with .raytrace/files.yaml."
+---
 
 The file access policy lets a project say which paths an agent should not
 touch. It is the file-system counterpart of the egress firewall.

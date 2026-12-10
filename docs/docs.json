@@ -1,0 +1,66 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "RayTrace",
+  "description": "See what your coding agents did, rather than what they said they did.",
+  "colors": {
+    "primary": "#3A7510",
+    "light": "#C8F26A",
+    "dark": "#3A7510"
+  },
+  "logo": {
+    "light": "/images/logo-wordmark-light.svg",
+    "dark": "/images/logo-wordmark-dark.svg",
+    "href": "https://www.raytracer.si"
+  },
+  "favicon": "/images/logo.svg",
+  "navbar": {
+    "links": [
+      { "label": "GitHub", "href": "https://github.com/RayTrace-Inc/RayTrace" },
+      { "label": "Discord", "href": "https://discord.gg/k7VWV5Gac9" }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "Try the demo",
+      "href": "https://app.raytracer.si/demo"
+    }
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get started",
+        "pages": ["index", "quickstart", "how-it-works", "session", "privacy"]
+      },
+      {
+        "group": "Use RayTrace",
+        "pages": ["dashboard", "cloud", "mcp", "windows"]
+      },
+      {
+        "group": "Policies",
+        "pages": ["file-policy", "egress-policy"]
+      },
+      {
+        "group": "Other agents",
+        "pages": ["gemini", "opencode"]
+      },
+      {
+        "group": "Export and data",
+        "pages": ["export-json", "otlp-export", "dataset-schema", "eval-dataset"]
+      },
+      {
+        "group": "Reference",
+        "pages": ["commands", "v1-contract", "external-services"]
+      },
+      {
+        "group": "Help",
+        "pages": ["limitations", "troubleshooting"]
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/RayTrace-Inc/RayTrace",
+      "discord": "https://discord.gg/k7VWV5Gac9"
+    }
+  }
+}

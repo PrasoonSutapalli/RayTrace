@@ -1,4 +1,7 @@
-# Set up in your editor (MCP)
+---
+title: "Set up in your editor (MCP)"
+description: "Let your editor's agent create, open, stop and destroy sandboxes."
+---
 
 `raytrace mcp` is an [MCP](https://modelcontextprotocol.io) server. Add it to
 your editor once, and your agent can create, open, stop and destroy sandboxes
@@ -7,9 +10,9 @@ for you. There is nothing to install first: `npx` downloads the CLI on first use
 Its name in the [MCP Registry](https://registry.modelcontextprotocol.io) is
 `io.github.RayTrace-Inc/raytrace`.
 
-A shorter pointer is in the [README](../README.md#set-up-in-your-editor-mcp).
+A shorter pointer is in the [README](https://github.com/RayTrace-Inc/RayTrace#set-up-in-your-editor-mcp).
 Local sandboxes need no account; creating one from the CLI is in
-[Create a local sandbox](../README.md#create-a-local-sandbox).
+[Create a local sandbox](quickstart.md#create-a-local-sandbox).
 
 ## 1. Add the server
 
@@ -73,7 +76,7 @@ Open a Git project in your editor and ask your agent in plain words:
   agent carries on. Local sandboxes need no account.
 - **The first local sandbox** sets up a Linux VM, which takes a few minutes. If
   [Lima](https://lima-vm.io) is missing, the agent asks before downloading it.
-  See [what you need](../README.md#what-you-need).
+  See [what you need](quickstart.md#what-you-need).
 - **In each new sandbox**, Claude Code or Codex asks you to sign in to your
   Anthropic or OpenAI account, as it would on your machine.
 - **On macOS**, the first time a terminal is opened for you, macOS asks whether
@@ -89,7 +92,7 @@ command to paste instead, such as `raytrace connect demo-box --claude`.
 
 Inside, the agent runs **without approval prompts**. The sandbox is what keeps
 it contained, so there's no need to approve every command, and everything it
-does is recorded. See [Inside the sandbox](../README.md#inside-the-sandbox).
+does is recorded. See [Inside the sandbox](how-it-works.md#inside-the-sandbox).
 
 ## MCP tools reference
 

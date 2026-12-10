@@ -1,4 +1,7 @@
-# Labeled Dataset Export Schema (`1.0.0`)
+---
+title: "Labeled dataset export schema"
+description: "The JSONL schema for raytrace export --dataset (1.0.0)."
+---
 
 `raytrace export --dataset` writes newline-delimited JSON (`.jsonl`), with **one record per tool call** across local recorded sessions. Values pass through `proxy/redact.mjs` before output.
 

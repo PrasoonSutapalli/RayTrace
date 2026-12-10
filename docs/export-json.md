@@ -1,4 +1,7 @@
-# JSON trace export
+---
+title: "JSON trace export"
+description: "Export one recorded trace as JSON."
+---
 
 `raytrace export <trace-id> --format json [--output trace.json]` exports one recorded trace. Without `--output`, JSON is printed to standard output. An output file is created with owner-only permissions and must not already exist.
 

@@ -1,4 +1,7 @@
-# Exporting traces to OpenTelemetry
+---
+title: "Export to OpenTelemetry"
+description: "Send recorded traces to an OTLP collector."
+---
 
 Export one recorded RayTrace turn as an OTLP/JSON trace:
 

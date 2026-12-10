@@ -1,4 +1,7 @@
-# External Service Connectors (`#178`)
+---
+title: "External service connectors"
+description: "How local sandboxes reach external services through host-side connectors."
+---
 
 Local sandboxes access external services through host-side connectors behind the sandbox bridge (`/raytace/external/<service>/...`) so credentials stay on the host and every call is recorded.
 

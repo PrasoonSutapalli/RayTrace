@@ -1,4 +1,7 @@
-# OpenCode Support
+---
+title: "OpenCode"
+description: "Run and record OpenCode in a sandbox."
+---
 
 RayTrace supports **OpenCode** (`@opencode/cli`) in sandboxes and trace recording, over both of its wire formats.
 

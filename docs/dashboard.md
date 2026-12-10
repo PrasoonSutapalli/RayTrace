@@ -1,4 +1,7 @@
-# What you can do with a recorded session
+---
+title: "Dashboard"
+description: "What you can do with a recorded session, page by page."
+---
 
 Cloud sessions are at [app.raytracer.si](https://app.raytracer.si). The local
 dashboard is at `http://127.0.0.1:8797` — open that in your browser for your
@@ -8,7 +11,7 @@ ask" to "what actually ran" to "what if it had gone differently" in a couple of
 clicks. The screenshots below are from the cloud dashboard, with a session in
 the `raytrace-demo-shop` sandbox.
 
-A shorter overview, with every feature listed, is in the [README](../README.md#what-a-recorded-session-shows).
+A shorter overview, with every feature listed, is in the [README](session.md).
 
 ## Prompts: what you asked, and what came back
 
@@ -32,7 +35,7 @@ answer and a short recap of the run.
 The path from your prompt to the answer: one divider for each round trip to the
 model, one row for each tool call it proposed, with the command and what the
 agent says came back, plus tokens, time and cost at each step. A screenshot of
-this page is at the [top of the README](../README.md).
+this page is at the [top of the README](https://github.com/RayTrace-Inc/RayTrace).
 
 - **Follow its reasoning step by step,** and see where it went in circles.
 - **See where the tokens went:** which steps were the expensive ones.
@@ -63,7 +66,6 @@ shows up too.
 
 ## Changes: what the prompt left different
 
-<!-- screenshot: docs/images/changes.png -->
 
 Every file the prompt changed, with its diff, first for the whole prompt and
 then step by step, so you see which tool call made which change. Download it all
@@ -75,7 +77,6 @@ as one patch and apply it to your own checkout.
 
 ## Context: what the model could see
 
-<!-- screenshot: docs/images/context.png -->
 
 What was in the model's context when it answered, in three parts:
 
@@ -129,7 +130,6 @@ use [your own key](#ai-features-on-your-own-key).
 
 ## Search: across everything the agents did
 
-<!-- screenshot: docs/images/search.png -->
 
 Search every recorded session at once, failures first. Type free text, or use
 filters such as `outcome:failed tool:Bash exit:>=1 file:.env`, and summarise
@@ -225,7 +225,7 @@ raytrace key              # which keys are set
   [TypeSafe](https://typesafe.ai) key for **Jev**, which ranks Chain of
   thought's reasons with probabilities and rates how severe each command was.
   Without it, causes are listed but unranked. The default model is `jev-latest`
-  (`RAYTACE_TYPESAFE_MODEL`). See [Limitations](../README.md#limitations) in
+  (`RAYTACE_TYPESAFE_MODEL`). See [Limitations](limitations.md) in
   the README.
 - `raytrace key openrouter --remove` removes a key.
 - **Local step summaries (no OpenRouter key):** point Tool calls step

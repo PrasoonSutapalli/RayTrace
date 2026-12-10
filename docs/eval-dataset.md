@@ -1,4 +1,7 @@
-# Eval Dataset and Scoring (`1.0.0`)
+---
+title: "Eval dataset and scoring"
+description: "Build eval datasets from recorded traces and score them (1.0.0)."
+---
 
 `raytrace eval export` writes the per-step eval labels of [#230](https://github.com/RayTrace-Inc/RayTrace/issues/230) as a dataset, and `raytrace eval run` scores a set of recorded runs over those labels. Together they close the loop of [#229](https://github.com/RayTrace-Inc/RayTrace/issues/229): evidence becomes labels, labels become a dataset, the dataset becomes a number.
 

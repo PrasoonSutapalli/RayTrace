@@ -1,4 +1,7 @@
-# RayTrace on Windows
+---
+title: "Windows"
+description: "What works on Windows today, and the WSL2 and cloud paths."
+---
 
 Windows is **experimental**. This page is the honest version: what works
 today, what does not, and the two paths that get you a sandbox anyway.

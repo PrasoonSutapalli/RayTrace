@@ -1,4 +1,7 @@
-# RayTrace `/v1` API Contract (Frozen v1.0)
+---
+title: "/v1 API contract"
+description: "The frozen v1.0 HTTP surface used by the SDKs, CLI and MCP server."
+---
 
 This contract defines the stable HTTP surface consumed by `@raytrace-cli/sdk` (TypeScript), `raytrace-sdk` (Python, imported as `raytrace_sdk`), the CLI, and the MCP server.
 

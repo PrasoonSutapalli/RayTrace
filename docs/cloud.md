@@ -1,9 +1,12 @@
-# Cloud sandboxes
+---
+title: "Cloud sandboxes"
+description: "What is uploaded, Master Sandboxes, Env Profiles, Child Sandboxes, limits and GitHub access."
+---
 
 A cloud sandbox is the same isolated copy of your project, on RayTrace's
 servers, with sessions recorded for your organization at
 **[app.raytracer.si](https://app.raytracer.si)**. The
-[README](../README.md#cloud-sandboxes) has the short setup. This page covers
+[README](https://github.com/RayTrace-Inc/RayTrace#cloud-sandboxes) has the short setup. This page covers
 what is uploaded, Master Sandboxes, Encrypted Env Profiles, Child Sandboxes,
 limits, GitHub access, and what happens when you are done.
 
@@ -91,8 +94,8 @@ raytrace sandbox repos <id> --add acme/app --connect # attach and make /workspac
 ```
 
 The SDKs do the same: `create({ repo, connect: true })` and `sandbox.repos`
-([TypeScript](../sdk/ts/README.md#connect-github),
-[Python](../sdk/python/README.md#connect-github)). When git is refused, see
+([TypeScript](https://github.com/RayTrace-Inc/RayTrace/blob/main/sdk/ts/README.md#connect-github),
+[Python](https://github.com/RayTrace-Inc/RayTrace/blob/main/sdk/python/README.md#connect-github)). When git is refused, see
 [troubleshooting](troubleshooting.md#git-in-a-connected-sandbox).
 
 ## Beta invites

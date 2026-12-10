@@ -1,4 +1,7 @@
-# Troubleshooting and uninstall
+---
+title: "Troubleshooting and uninstall"
+description: "Fix setup problems, find logs, and remove RayTrace."
+---
 
 ## Troubleshooting
 
@@ -31,7 +34,7 @@
   22.x line) or **24+** (Node 23 is not supported). RayTrace stores recorded
   evidence using `node:sqlite` with SQLite **FTS5** full-text search, which is
   built into Node 22.16+ and 24+, while 22.13–22.15 and 23.x ship `node:sqlite`
-  without FTS5. See [What you need](../CONTRIBUTING.md#what-you-need) (the PyPI
+  without FTS5. See [What you need](https://github.com/RayTrace-Inc/RayTrace/blob/main/CONTRIBUTING.md#what-you-need) (the PyPI
   package bundles its own Node.js).
 - **Which platforms do local sandboxes support?** **macOS** (13.5+ uses Apple
   Virtualization; older macOS needs QEMU) and **Linux** (Lima, QEMU, and
@@ -52,7 +55,7 @@
   sandbox actions. See [Find the VM and its logs](#find-the-vm-and-its-logs).
 - **How do I run a checkout without touching my real setup?** Give the checkout
   its own RayTrace home, Claude settings directory, and port. The
-  [isolated setup example](../CONTRIBUTING.md#set-up) configures all three
+  [isolated setup example](https://github.com/RayTrace-Inc/RayTrace/blob/main/CONTRIBUTING.md#set-up) configures all three
   and leaves the proxy stopped until you start it.
 
 ## Git in a connected sandbox

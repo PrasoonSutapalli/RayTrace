@@ -1,4 +1,7 @@
-# RayTrace CLI Command Reference (`v1.0.0`)
+---
+title: "Command reference"
+description: "Every RayTrace CLI command (v1.0.0)."
+---
 
 Install via npm or PyPI:
 
