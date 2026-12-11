@@ -59,3 +59,24 @@ test('keeps quoted exit codes and header-like lines in the actual output',()=>{
  const wrapped='Process exited with code 1\nOutput:\n'+output;
  assert.equal(actions(detailed(wrapped))[0].result,output);
 });
+
+test('extracts reportedExit and callId for Anthropic content blocks and Chat Completions tool results',()=>{
+ const fromContent=(content,callExtras={})=>({id:'t',title:'same',promptRaw:'run tests',evidence:[],captureComplete:true,
+  comparisonRequests:[{exchangeId:'e',model:'m',settings:{},instructions:'system',tools:[],context:[]}],
+  events:[
+   {title:'Tool call: bash',exchange_id:'e',output_index:0,raw:JSON.stringify({type:'tool_use',...callExtras,name:'bash',input:{cmd:'npm test'}})},
+   {title:'Tool result: bash',exchange_id:'e',output_index:0,raw:JSON.stringify({call_id:'c1',content})},
+  ]});
+ const anthA=fromContent([{type:'text',text:'Process exited with code 0\nOutput:\npass'}],{tool_use_id:'tu_1'});
+ const anthB=fromContent([{type:'text',text:'Process exited with code 1\nOutput:\npass'}],{tool_use_id:'tu_1'});
+ assert.equal(actions(anthA)[0].callId,'tu_1');
+ const diffAnth=firstDifference(anthA,anthB);
+ assert.equal(diffAnth.kind,'result');
+ assert.equal(diffAnth.a.reportedExit,0);
+ assert.equal(diffAnth.b.reportedExit,1);
+ const chatA=fromContent('Process exited with code 0\nOutput:\npass',{tool_call_id:'tc_1'});
+ const chatB=fromContent({exit_code:2,output:'pass'},{tool_call_id:'tc_1'});
+ assert.equal(actions(chatA)[0].callId,'tc_1');
+ assert.equal(actions(chatA)[0].reportedExit,0);
+ assert.equal(actions(chatB)[0].reportedExit,2);
+});

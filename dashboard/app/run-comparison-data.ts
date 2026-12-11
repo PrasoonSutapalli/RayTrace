@@ -13,7 +13,7 @@ export function actions(trace: ComparisonTrace): Action[] {
   return trace.events.filter(e => e.title.startsWith('Tool call:')).map(e => {
     const raw = parse(e.raw); let args = raw.arguments ?? raw.input ?? raw.function?.arguments ?? '';
     if (typeof args === 'string') { try { args = JSON.parse(args); } catch { /* plain arguments */ } }
-    const identity = e.exchange_id && Number.isInteger(e.output_index) ? {exchangeId:e.exchange_id,outputIndex:e.output_index,callId:raw.call_id??raw.id} : {};
+    const identity = e.exchange_id && Number.isInteger(e.output_index) ? {exchangeId:e.exchange_id,outputIndex:e.output_index,callId:raw.call_id??raw.tool_use_id??raw.tool_call_id??raw.id} : {};
     const results=trace.events.filter(result=>result.title.startsWith('Tool result:') && identity.exchangeId && result.exchange_id===identity.exchangeId && result.output_index===identity.outputIndex);
     const verification=trace.callVerifications?.find(v=>v.exchange_id===identity.exchangeId && v.output_index===identity.outputIndex);
     const result=results.length===1 ? parse(results[0].raw) : null;
@@ -72,17 +72,25 @@ export function contextText(trace: ComparisonTrace, exchange: string) {
 // Only recognize metadata at the start. File contents and test logs can
 // themselves contain an "Output:" line or a quoted exit code.
 const runnerHeader = /^(?:Chunk ID: [^\r\n]+\r?\n)?(?:Wall time: [^\r\n]+\r?\n)?Process exited with code (-?\d+)(?:\r?\n(?:Original token count: \d+\r?\n)?(?:Final output|Output):\r?\n|$)/;
+/** Extracts plain string text from a string or Anthropic text-block content array. */
+function plainText(value:unknown):string|null {
+  if(typeof value==='string') return value;
+  if(Array.isArray(value)&&value.length>0&&value.every(part=>part?.type==='text'&&typeof part.text==='string')) {
+    return value.map(part=>part.text).join('\n');
+  }
+  return null;
+}
 function resultText(value:unknown):string {
   // Anthropic tool_result text blocks: the text the agent read (trace-utils' blockText).
-  const blocks=Array.isArray(value)&&value.length>0&&value.every(part=>part?.type==='text'&&typeof part.text==='string');
-  const text=typeof value==='string'?value:blocks?value.map(part=>part.text).join('\n'):stable(value);
+  const text=plainText(value)??stable(value);
   return text.replace(runnerHeader,'');
 }
 function reportedExit(raw:Record<string,unknown>):number|null {
   if(typeof raw.exit_code==='number') return raw.exit_code;
-  const output=raw.output;
-  if(output && typeof output==='object' && 'exit_code' in output && typeof output.exit_code==='number') return output.exit_code;
-  const code = typeof output === 'string' && runnerHeader.exec(output);
+  const output=raw.output??raw.content;
+  if(output && typeof output==='object' && !Array.isArray(output) && 'exit_code' in output && typeof output.exit_code==='number') return output.exit_code;
+  const text=plainText(output);
+  const code = text && runnerHeader.exec(text);
   return code ? Number(code[1]) : null;
 }
 export type Difference={kind:string;summary:string;a?:Action;b?:Action;step?:number;baselineEvidence?:unknown;comparisonEvidence?:unknown};
