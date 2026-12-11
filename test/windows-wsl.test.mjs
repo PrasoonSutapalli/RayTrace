@@ -20,6 +20,12 @@ test('WSL diagnostics distinguish version 1, version 2, and failed probes', () =
   assert.match(windowsWslAdvice(list(`${header}  Ubuntu        Running   2\n`)).detail, /Ubuntu/);
   assert.match(windowsWslAdvice(() => ({ status: 1, stdout: Buffer.alloc(0) })).detail, /could not be listed/);
   assert.match(windowsWslAdvice(() => ({ error: new Error('ENOENT') })).fix, /wsl --status/);
+  const noDistros = Buffer.from('Windows Subsystem for Linux has no installed distributions.\r\nUse \'wsl.exe --install <Distro>\' to install.\r\n', 'utf16le');
+  for (const probe of [{ status: -1, stdout: noDistros }, { status: 1, stderr: noDistros }]) {
+    const advice = windowsWslAdvice(() => probe);
+    assert.match(advice.detail, /No usable Linux distribution detected/);
+    assert.match(advice.fix, /wsl --install -d Ubuntu/);
+  }
 });
 
 test('native Windows local create refuses before a Lima download with actionable guidance', { skip: process.platform !== 'win32' }, () => {

@@ -21,9 +21,17 @@ export function parseWslDistributions(output) {
   return entries;
 }
 
+const NO_DISTRO_ADVICE = {
+  detail: 'No usable Linux distribution detected.',
+  fix: `Install Ubuntu with wsl --install -d Ubuntu, then run RayTrace inside it. See ${GUIDE}`,
+};
+
 /** Read-only diagnostics. A failed WSL command is not treated as an empty list. */
 export function windowsWslAdvice(run = spawnSync) {
   const list = run('wsl.exe', ['--list', '--verbose'], { timeout: 10000, windowsHide: true });
+  const output = `${decodeWsl(list.stdout)}\n${decodeWsl(list.stderr)}`;
+  // WSL exits non-zero when installed with zero distributions; detect that explicitly.
+  if (!list.error && /has no installed distributions/i.test(output)) return { ...NO_DISTRO_ADVICE };
   if (list.error || list.status !== 0) return {
     detail: 'WSL distributions could not be listed.',
     fix: `Run wsl --status and follow its instructions; if WSL is missing, run wsl --install in an administrator PowerShell. See ${GUIDE}`,
@@ -32,5 +40,5 @@ export function windowsWslAdvice(run = spawnSync) {
   const ready = distributions.find((item) => item.version === 2);
   if (ready) return { detail: `WSL2 distribution detected: ${ready.name}.`, fix: `Run RayTrace inside that distribution; see ${GUIDE}` };
   if (distributions.length) return { detail: 'No WSL2 distribution detected.', fix: `Convert a distribution with wsl --set-version <distribution> 2, or install Ubuntu with wsl --install -d Ubuntu. See ${GUIDE}` };
-  return { detail: 'No usable Linux distribution detected.', fix: `Install Ubuntu with wsl --install -d Ubuntu, then run RayTrace inside it. See ${GUIDE}` };
+  return { ...NO_DISTRO_ADVICE };
 }
