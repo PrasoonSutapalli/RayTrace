@@ -25,6 +25,9 @@ RayTrace looks for the policy in this order:
 
 A policy file that exists but cannot be parsed is an error, not a silent
 fallback. The error names the file and the line.
+A rule whose pattern is not a valid glob, such as the out-of-order class
+`[2024-2025]` or braces that expand past the limit, is also an error that
+names the rule number and pattern, so `raytrace policy validate` reports it.
 
 ## Format
 
@@ -95,7 +98,10 @@ Patterns are globs:
 - `*` matches within one path segment.
 - `?` matches one character within a segment.
 - `**` matches across segments. `**/.env*` matches a `.env` at any depth.
-- `[abc]`, `[!abc]`, and `{a,b}` are supported.
+- `[abc]`, `[!abc]`, and `{a,b}` are supported. A pattern's braces can expand
+  to at most 64 patterns.
+- A pattern ending in `/` matches that directory and everything under it, so
+  `secrets/` behaves like `secrets/**`.
 - A pattern starting with `/`, `~`, or `$HOME` is matched against the
   canonical absolute path.
 - Any other pattern is matched against the path relative to the workspace
