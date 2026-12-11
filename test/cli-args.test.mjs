@@ -119,3 +119,26 @@ test('key local refuses URLs the proxy would refuse, and keeps query values as t
   assert.equal(saved.status, 0, saved.stdout + saved.stderr);
   assert.match(saved.stdout, /@ http:\/\/127\.0\.0\.1:11434\/v1\?path=\/\)/);
 });
+
+for (const args of [
+  ['master', 'list', 'extra'], ['master', 'inspect', 'py-ml', 'extra'],
+  ['master', 'create', 'py-ml', 'extra'], ['master', 'publish', 'py-ml', 'extra'],
+  ['master', 'update', 'py-ml', 'extra'], ['master', 'delete', 'py-ml', 'extra', '--yes'],
+  ['master', 'rollback', 'py-ml', '1', 'extra'],
+  ['env-profile', 'list', 'extra'], ['env-profile', 'create', 'prod', 'extra'],
+  ['env-profile', 'update', 'prod', 'extra'], ['env-profile', 'delete', 'prod', 'extra', '--yes'],
+]) {
+  test(`${args[0]} rejects extra operands: ${args.join(' ')}`, t => {
+    const result = run(t, args);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.equal(result.stdout, '');
+    const extra = args.filter(arg => !arg.startsWith('--')).at(-1);
+    assert.ok(result.stderr.startsWith(`raytrace ${args[0]} ${args[1]}: unexpected argument: ${extra}\n`), result.stderr);
+  });
+}
+
+test('unknown top-level command suggests eval for close typos', t => {
+  const result = run(t, ['evl']);
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stderr, /Did you mean: raytrace eval\?/);
+});

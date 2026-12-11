@@ -162,6 +162,14 @@ function unknownCommand(input, names, scope = '') {
     + '\nRun raytrace help for all commands.';
 }
 
+/** Rejects unexpected positional arguments after a scoped subcommand's operands. */
+function rejectExtraOperands(scope, sub, positionals, maxOperands, usage) {
+  const extraOperands = positionals.slice(1 + maxOperands);
+  if (!extraOperands.length) return;
+  console.error(`raytrace ${scope} ${sub}: unexpected argument: ${extraOperands.join(' ')}\n\n${usage}`);
+  process.exit(2);
+}
+
 // The recorder stores everything in node:sqlite and searches it with SQLite's FTS5,
 // which Node.js builds in from 22.16 (22.13-22.15 and 23.x ship node:sqlite without it,
 // and every evidence database then fails with "no such module: fts5").
@@ -345,11 +353,7 @@ if (command === 'sandbox') {
   // Each subcommand takes at most this many operands after its name. Without the check,
   // `sandbox destroy a b --yes` destroyed `a` and silently ignored `b`.
   const maxOperands = { create: 0, list: 0, 'env-profile': 2, model: 2 }[sub] ?? 1;
-  const extraOperands = parsed.positionals.slice(1 + maxOperands);
-  if (extraOperands.length) {
-    console.error(`raytrace sandbox ${sub}: unexpected argument: ${extraOperands.join(' ')}\n\n${SANDBOX_HELP}`);
-    process.exit(2);
-  }
+  rejectExtraOperands('sandbox', sub, parsed.positionals, maxOperands, SANDBOX_HELP);
   // On win32, drain instead of process.exit (see guard below); elsewhere
   // keep the explicit exit every other branch in this file uses.
   try { await action(); if (process.platform !== 'win32') process.exit(0); }
@@ -381,8 +385,8 @@ if (command === 'master') {
     console.error('raytrace master: Master sandboxes require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
     process.exit(2);
   }
-  const [sub, target, extraArg, ...extra] = parsed.positionals;
-  if (!sub || extra.length) { console.error(usage); process.exit(2); }
+  const [sub, target, extraArg] = parsed.positionals;
+  if (!sub) { console.error(usage); process.exit(2); }
   const masterMod = await import('../src/master.mjs');
   const actions = {
     list: () => masterMod.listMasters(),
@@ -395,6 +399,7 @@ if (command === 'master') {
   };
   const action = Object.hasOwn(actions, sub) ? actions[sub] : null;
   if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'master')); process.exit(2); }
+  rejectExtraOperands('master', sub, parsed.positionals, { list: 0, rollback: 2 }[sub] ?? 1, usage);
   try { await action(); process.exit(0); }
   catch (error) { console.error(`raytrace master ${sub}: ${error.message}`); process.exit(error?.exitCode || 1); }
 }
@@ -419,8 +424,8 @@ if (command === 'env-profile') {
     console.error('raytrace env-profile: Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
     process.exit(2);
   }
-  const [sub, target, ...extra] = parsed.positionals;
-  if (!sub || extra.length) { console.error(usage); process.exit(2); }
+  const [sub, target] = parsed.positionals;
+  if (!sub) { console.error(usage); process.exit(2); }
   const envMod = await import('../src/env-profile.mjs');
   const actions = {
     list: () => envMod.listEnvProfiles(),
@@ -430,6 +435,7 @@ if (command === 'env-profile') {
   };
   const action = Object.hasOwn(actions, sub) ? actions[sub] : null;
   if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'env-profile')); process.exit(2); }
+  rejectExtraOperands('env-profile', sub, parsed.positionals, sub === 'list' ? 0 : 1, usage);
   try { await action(); process.exit(0); }
   catch (error) { console.error(`raytrace env-profile ${sub}: ${error.message}`); process.exit(error?.exitCode || 1); }
 }
@@ -797,7 +803,7 @@ if (command !== 'sandbox' && command !== 'mcp') {
   const run = Object.hasOwn(actions, command) ? actions[command] : null;
 
   if (!run) {
-    const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hermes', 'hook', 'key', 'master', 'mcp', 'policy', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
+    const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'eval', 'export', 'help', 'hermes', 'hook', 'key', 'master', 'mcp', 'policy', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
     console.error(unknownCommand(command, names)); process.exit(2);
   }
   try { await run(); }
