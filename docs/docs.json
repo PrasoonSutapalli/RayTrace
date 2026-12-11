@@ -41,7 +41,7 @@
       },
       {
         "group": "Other agents",
-        "pages": ["gemini", "opencode"]
+        "pages": ["gemini", "opencode", "hermes"]
       },
       {
         "group": "Export and data",

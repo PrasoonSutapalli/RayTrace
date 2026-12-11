@@ -1,4 +1,7 @@
-# Hermes Agent Support
+---
+title: "Hermes Agent"
+description: "Run and record Hermes Agent in a sandbox or on your host."
+---
 
 RayTrace supports **Hermes Agent** (`hermes-agent`) in local sandboxes and via `raytrace hermes` on the host, recording prompts, model responses, and tool calls over its OpenAI-compatible API path.
 
